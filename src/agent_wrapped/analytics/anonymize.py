@@ -9,16 +9,26 @@ from pathlib import Path
 
 from ..schema import ProjectLabel
 
-COLORS = ("Amber", "Azure", "Cobalt", "Coral", "Indigo", "Ivory", "Jade", "Violet",
-          "Silver", "Saffron", "Copper", "Teal", "Onyx", "Ochre", "Crimson", "Lilac")
-NAMES = ("Helios", "Kestrel", "Atlas", "Orion", "Lynx", "Juniper", "Harbor", "Falcon",
-         "Nimbus", "Aster", "Meridian", "Cedar", "Comet", "Solstice", "Iris", "Heron")
+COLORS = (
+    "Amber", "Azure", "Cobalt", "Coral", "Indigo", "Ivory", "Jade", "Violet",
+    "Silver", "Saffron", "Copper", "Teal", "Onyx", "Ochre", "Crimson", "Lilac",
+    "Cedar", "Quartz", "Obsidian", "Citrine", "Scarlet", "Topaz", "Garnet", "Slate",
+)
+NAMES = (
+    "Helios", "Kestrel", "Atlas", "Orion", "Lynx", "Juniper", "Harbor", "Falcon",
+    "Nimbus", "Aster", "Meridian", "Prism", "Comet", "Solstice", "Iris", "Heron",
+    "Vega", "Zephyr", "Beacon", "Summit", "Cinder", "Polestar", "Tundra", "Mirage",
+)
 DRIVE = re.compile(r"^[A-Za-z]:")
+PROJECT_PREFIX = "project:"
 
 
 def workspace_key(value: object) -> str:
     if not isinstance(value, str) or not value.strip():
         return ""
+    if value.startswith(PROJECT_PREFIX):
+        cleaned = clean_label(value[len(PROJECT_PREFIX):])
+        return f"{PROJECT_PREFIX}{cleaned}" if cleaned else ""
     normalized = value.replace("\\", "/").rstrip("/")
     if not normalized or normalized == "~":
         return ""
@@ -36,24 +46,37 @@ def clean_label(value: str, limit: int = 48) -> str:
     return visible[:limit].strip()
 
 
+def _display_for(key: str) -> str:
+    if key.startswith(PROJECT_PREFIX):
+        return clean_label(key[len(PROJECT_PREFIX):]) or "Workspace"
+    return clean_label(key.rsplit("/", 1)[-1]) or "Workspace"
+
+
 def project_labels(keys: set[str]) -> dict[str, ProjectLabel]:
     keys = sorted(key for key in keys if key)
-    names = {key: clean_label(key.rsplit("/", 1)[-1]) or "Workspace" for key in keys}
+    names = {key: _display_for(key) for key in keys}
     repeats = Counter(names.values())
     instances: Counter[str] = Counter()
     labels = {}
     reserved = set(names.values())
     used = set()
+    total_pairs = len(COLORS) * len(NAMES)
     for key in keys:
         digest = hashlib.sha256(key.encode("utf-8", errors="replace")).digest()
-        color = COLORS[digest[0] % len(COLORS)]
-        name = NAMES[digest[1] % len(NAMES)]
-        code = f"Project {color} {name} {digest[2:4].hex().upper()}"
-        alias = code
-        serial = 1
-        while alias in used or alias in reserved:
-            serial += 1
-            alias = f"{code} {serial}"
+        start = (digest[0] % len(COLORS)) * len(NAMES) + (digest[1] % len(NAMES))
+        alias = ""
+        for offset in range(total_pairs):
+            slot = (start + offset) % total_pairs
+            candidate = f"Project {COLORS[slot // len(NAMES)]} {NAMES[slot % len(NAMES)]}"
+            if candidate not in used and candidate not in reserved:
+                alias = candidate
+                break
+        if not alias:
+            base = f"Project {COLORS[start // len(NAMES)]} {NAMES[start % len(NAMES)]}"
+            serial = 2
+            while f"{base} {serial}" in used or f"{base} {serial}" in reserved:
+                serial += 1
+            alias = f"{base} {serial}"
         used.add(alias)
         name = names[key]
         instances[name] += 1

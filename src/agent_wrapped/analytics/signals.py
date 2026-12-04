@@ -80,7 +80,7 @@ def signal_text(text: str) -> str:
     return "\n".join(lines)
 
 
-def inspect_prompt(thread: str, stamp: float, project: str, text: str) -> Prompt | None:
+def inspect_prompt(thread: str, stamp: float, project: str, text: str, model: str = "") -> Prompt | None:
     authored = authored_text(text)
     if authored is None:
         return None
@@ -89,7 +89,7 @@ def inspect_prompt(thread: str, stamp: float, project: str, text: str) -> Prompt
     caps = any(word not in ACRONYMS for word in CAPS.findall(filtered))
     return Prompt(thread, stamp, project, words, bool(POLITE.search(filtered)),
                   bool(PUSHBACK.search(filtered)), caps or bool(re.search(r"[!?]{3,}", filtered)),
-                  bool(REVIEW.search(filtered)), bool(REVISION.search(filtered)))
+                  bool(REVIEW.search(filtered)), bool(REVISION.search(filtered)), model)
 
 
 def clock(hours: list[int]) -> dict:
@@ -102,6 +102,43 @@ def clock(hours: list[int]) -> dict:
         "morning": sum(hours[5:12]),
         "afternoon": sum(hours[12:18]),
         "night": sum(hours[18:]) + sum(hours[:5]),
+    }
+
+
+def _month_span_label(months: list[tuple[int, int]]) -> str:
+    first = datetime(months[0][0], months[0][1], 1).strftime("%b")
+    last = datetime(months[-1][0], months[-1][1], 1).strftime("%b")
+    return first if len(months) == 1 else f"{first}–{last}"
+
+
+def _evolution(ordered: list[Prompt]) -> dict | None:
+    by_month: dict[tuple[int, int], list[Prompt]] = {}
+    for prompt in ordered:
+        if not prompt.words:
+            continue
+        local = datetime.fromtimestamp(prompt.time)
+        by_month.setdefault((local.year, local.month), []).append(prompt)
+    months = sorted(by_month)
+    if len(months) < 2:
+        return None
+    half = max(1, len(months) // 2)
+    early_months = months[:half]
+    late_months = months[-half:]
+    if early_months == late_months:
+        return None
+    early = [p for m in early_months for p in by_month[m]]
+    late = [p for m in late_months for p in by_month[m]]
+    if len(early) < 10 or len(late) < 10:
+        return None
+    return {
+        "early_label": _month_span_label(early_months),
+        "late_label": _month_span_label(late_months),
+        "early_median_words": median(p.words for p in early),
+        "late_median_words": median(p.words for p in late),
+        "early_review_rate": round(sum(p.review for p in early) / len(early), 4),
+        "late_review_rate": round(sum(p.review for p in late) / len(late), 4),
+        "early_count": len(early),
+        "late_count": len(late),
     }
 
 
@@ -152,6 +189,8 @@ def behavior(prompts: list[Prompt], interruptions: int, concurrency: int, subage
         "retry_bursts": retry, "interruptions": interruptions,
         "spiciest_day": min(spicy_days, key=lambda day: (-spicy_days[day], day)) if spicy_days else None,
         "text_prompts": count, "median_words": typical, "long_prompts": long_prompts,
-        "review_prompts": review, "followups": followups, "revisions": revisions,
-        "prompting_age": age, "personality": personality,
+        "review_prompts": review, "followups": followups,
+        "followup_rate": round(followups / len(ordered), 4) if ordered else 0,
+        "revisions": revisions, "prompting_age": age, "personality": personality,
+        "evolution": _evolution(ordered),
     }

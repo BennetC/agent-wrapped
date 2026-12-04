@@ -7,10 +7,13 @@ from pathlib import Path
 import re
 import sqlite3
 
-from ..analytics.anonymize import workspace_key
+from ..analytics.anonymize import PROJECT_PREFIX, clean_label, workspace_key
 from ..analytics.signals import inspect_prompt
 from ..schema import SourceData, ToolCall, Turn, Usage, Window, epoch
 from .common import CLAUDE_TOOLS, blocks, count, decode, language, lines, model_name, obj, safe_paths
+
+WORKTREE = re.compile(r"(?:^|/)\.codex/worktrees/[^/]+/([^/]+)(?:/|$)", re.I)
+REPO_URL = re.compile(r"^(?:https?://|ssh://|git://)?(?:[^@/\s]+@)?([^:/\s]+)[:/](.+?)(?:\.git)?/?$", re.I)
 
 START = {"task_started", "turn_started"}
 END = {"task_complete", "turn_complete", "turn_aborted", "turn_interrupted"}
@@ -224,7 +227,112 @@ def _subagent(meta):
                 or (isinstance(source, str) and "subagent" in source.casefold()))
 
 
-def _read_rollout(path, data, threads, window):
+def _repo_info(url):
+    if not isinstance(url, str) or not url.strip():
+        return None
+    match = REPO_URL.match(url.strip())
+    if not match:
+        return None
+    host = match[1].casefold()
+    path = match[2].strip("/").removesuffix(".git")
+    if not path:
+        return None
+    slug = f"{host}/{path.casefold()}"
+    name = clean_label(path.rsplit("/", 1)[-1])
+    return (slug, name) if name else None
+
+
+def _worktree_name(path):
+    if not isinstance(path, str) or not path:
+        return ""
+    match = WORKTREE.search(path.replace("\\", "/"))
+    return clean_label(match[1]) if match else ""
+
+
+class _ProjectResolver:
+    """Group Codex checkouts, worktrees, migrated paths, and git clones under one project key."""
+
+    def __init__(self, threads, projects_by_id, project_roots):
+        self.threads = threads
+        self.projects_by_id = projects_by_id
+        self.roots = []
+        basename_hits = defaultdict(set)
+        for root_path, project_name in project_roots:
+            key = workspace_key(root_path)
+            if not key or not project_name:
+                continue
+            self.roots.append((key.casefold(), project_name))
+            base = key.rsplit("/", 1)[-1].casefold()
+            if base:
+                basename_hits[base].add(project_name)
+        self.roots.sort(key=lambda item: -len(item[0]))
+        self.unique_basenames = {base: next(iter(names)) for base, names in basename_hits.items() if len(names) == 1}
+        self.repo_to_project = {}
+        for info in threads.values():
+            repo = _repo_info(info.get("git_origin_url"))
+            if not repo:
+                continue
+            slug, _ = repo
+            direct = self._from_id_or_path(info.get("project_id"), info.get("cwd"))
+            if direct and direct.startswith(PROJECT_PREFIX):
+                self.repo_to_project.setdefault(slug, direct)
+        self._thread_cache = {}
+
+    def _from_id_or_path(self, project_id, cwd):
+        if project_id and project_id in self.projects_by_id:
+            return f"{PROJECT_PREFIX}{self.projects_by_id[project_id]}"
+        raw = cwd if isinstance(cwd, str) else ""
+        wt = _worktree_name(raw)
+        if wt:
+            mapped = self.unique_basenames.get(wt.casefold())
+            if mapped:
+                return f"{PROJECT_PREFIX}{mapped}"
+        key = workspace_key(raw)
+        if not key:
+            return ""
+        lowered = key.casefold()
+        for root_prefix, project_name in self.roots:
+            if lowered == root_prefix or lowered.startswith(root_prefix + "/"):
+                return f"{PROJECT_PREFIX}{project_name}"
+        base = lowered.rsplit("/", 1)[-1]
+        if base in self.unique_basenames:
+            return f"{PROJECT_PREFIX}{self.unique_basenames[base]}"
+        return ""
+
+    def for_cwd(self, cwd, thread=None):
+        info = self.threads.get(thread, {}) if thread else {}
+        named = self._from_id_or_path(info.get("project_id"), cwd)
+        if named:
+            return named
+        repo = _repo_info(info.get("git_origin_url"))
+        if repo:
+            slug, repo_name = repo
+            return self.repo_to_project.get(slug, f"{PROJECT_PREFIX}{repo_name}")
+        wt = _worktree_name(cwd)
+        if wt:
+            return f"{PROJECT_PREFIX}{wt}"
+        return workspace_key(cwd)
+
+    def for_thread(self, thread, seen=None):
+        if not thread:
+            return ""
+        if thread in self._thread_cache:
+            return self._thread_cache[thread]
+        seen = set() if seen is None else seen
+        if thread in seen:
+            return ""
+        seen.add(thread)
+        info = self.threads.get(thread, {})
+        resolved = self.for_cwd(info.get("cwd"), thread)
+        if not resolved:
+            parent = info.get("parent_thread_id") or info.get("attached_thread_parent_id")
+            if parent:
+                resolved = self.for_thread(str(parent), seen)
+        self._thread_cache[thread] = resolved
+        return resolved
+
+
+def _read_rollout(path, data, threads, resolver, window):
     """Produce observation groups keyed by turn; prefer dedicated items over projections of them."""
     starts, ends, projects, models = {}, {}, {}, {}
     prompts, tools, usage = defaultdict(dict), defaultdict(dict), defaultdict(dict)
@@ -240,7 +348,7 @@ def _read_rollout(path, data, threads, window):
         if kind == "session_meta":
             thread = str(payload.get("id") or payload.get("session_id") or thread)
             info = threads.get(thread, {})
-            current_project = workspace_key(payload.get("cwd") or info.get("cwd"))
+            current_project = resolver.for_cwd(payload.get("cwd"), thread) or resolver.for_thread(thread)
             # The state model is a current setting. Attribute historical usage using turn context.
             fallback_model = model_name(payload.get("model"))
             child = _subagent(payload) or _subagent(info)
@@ -268,7 +376,7 @@ def _read_rollout(path, data, threads, window):
                 seen_model = model_name(payload.get("model"))
                 if seen_model != "unknown":
                     models[turn_id] = seen_model
-                current_project = workspace_key(payload.get("cwd")) or current_project
+                current_project = resolver.for_cwd(payload.get("cwd"), thread) or current_project
                 projects[turn_id] = current_project
             continue
         if kind == "event_msg" and tag in START:
@@ -319,21 +427,24 @@ def _read_rollout(path, data, threads, window):
         item_type = str(item.get("type", "")).casefold()
         item_time = epoch(payload.get("started_at_ms")) or stamp
         group = turn_id or f"{thread}:{sequence}"
+        turn_model = models.get(turn_id, "")
+        if not turn_model and fallback_model != "unknown":
+            turn_model = fallback_model
         if (kind == "event_msg" and tag == "item_completed" and item_type == "usermessage"
                 and not (child or item.get("inherited") or metadata.get("inherited_user_message"))):
             if window.contains(item_time):
                 _add_prompt(prompts, group, 2, item.get("id") or sequence, thread, item_time,
-                            projects.get(turn_id, current_project), _text(item.get("content")))
+                            projects.get(turn_id, current_project), _text(item.get("content")), turn_model)
         elif kind == "event_msg" and tag == "user_message" and not child:
             message = payload.get("message")
             if isinstance(message, str):
                 _add_prompt(prompts, group, 1, payload.get("id") or sequence, thread, stamp,
-                            projects.get(turn_id, current_project), message)
+                            projects.get(turn_id, current_project), message, turn_model)
         elif (kind == "response_item" and tag == "message" and payload.get("role") == "user"
               and metadata.get("client_authored") and not metadata.get("inherited_user_message")
               and not child):
             _add_prompt(prompts, group, 0, payload.get("id") or sequence, thread, stamp,
-                        projects.get(turn_id, current_project), _text(payload.get("content")))
+                        projects.get(turn_id, current_project), _text(payload.get("content")), turn_model)
         call = None
         if kind == "event_msg" and tag == "item_completed":
             call = _item_call(item, stamp)
@@ -346,6 +457,19 @@ def _read_rollout(path, data, threads, window):
             call_id = item.get("id") or payload.get("call_id") or payload.get("id") or sequence
             tools[group].setdefault(call.category, {}).setdefault(priority, {})[str(call_id)] = call
 
+    for turn_id, ranked in prompts.items():
+        resolved_model = models.get(turn_id)
+        if not resolved_model:
+            continue
+        for group in ranked.values():
+            for key, prompt in list(group.items()):
+                if not prompt.model:
+                    group[key] = prompt.__class__(
+                        prompt.thread, prompt.time, prompt.project, prompt.words,
+                        prompt.polite, prompt.pushback, prompt.emphatic,
+                        prompt.review, prompt.revision, resolved_model,
+                    )
+
     turns = {}
     for turn_id in starts.keys() | ends.keys():
         end, status, explicit = ends.get(turn_id, (None, "open", None))
@@ -353,11 +477,11 @@ def _read_rollout(path, data, threads, window):
         if start is not None:
             turns[turn_id] = Turn(thread, start, end, projects.get(turn_id, current_project), status,
                                   subagent=child)
-    return turns, prompts, tools, usage
+    return thread, turns, prompts, tools, usage
 
 
-def _add_prompt(prompts, turn, rank, key, thread, stamp, project, message):
-    prompt = inspect_prompt(thread, stamp, project, message)
+def _add_prompt(prompts, turn, rank, key, thread, stamp, project, message, model=""):
+    prompt = inspect_prompt(thread, stamp, project, message, model)
     if prompt is not None:
         prompts[turn].setdefault(rank, {})[str(key)] = prompt
 
@@ -371,22 +495,36 @@ def _merge_turns(target, incoming):
 
 def _state(root, data):
     threads = {}
+    projects_by_id = {}
+    project_roots = []
     try:
         with _database(root, "state", "threads", {"id"}, data.coverage) as db:
             if db is not None:
-                fields = ("id", "cwd", "source", "thread_source", "rollout_path", "agent_role",
-                          "created_at_ms", "created_at")
+                fields = (
+                    "id", "cwd", "source", "thread_source", "rollout_path", "agent_role",
+                    "created_at_ms", "created_at", "updated_at_ms", "updated_at",
+                    "tokens_used", "git_origin_url", "project_id", "model", "attached_thread_parent_id",
+                )
                 threads.update((str(row["id"]), dict(row)) for row in _select(db, "threads", fields))
                 if {"parent_thread_id", "child_thread_id"} <= _columns(db, "thread_spawn_edges"):
                     for parent, child in db.execute("SELECT parent_thread_id, child_thread_id FROM thread_spawn_edges"):
                         if child in threads:
                             threads[child]["parent_thread_id"] = parent
+                if {"id", "name"} <= _columns(db, "projects"):
+                    for pid, name in db.execute("SELECT id, name FROM projects"):
+                        cleaned = clean_label(str(name or ""))
+                        if pid and cleaned:
+                            projects_by_id[str(pid)] = cleaned
+                if {"project_id", "path"} <= _columns(db, "project_roots"):
+                    for pid, path in db.execute("SELECT project_id, path FROM project_roots"):
+                        if str(pid) in projects_by_id and isinstance(path, str) and path:
+                            project_roots.append((path, projects_by_id[str(pid)]))
     except sqlite3.Error:
         data.coverage["sqlite_read_errors"] += 1
-    return threads
+    return threads, _ProjectResolver(threads, projects_by_id, project_roots)
 
 
-def _desktop(root, data, threads, turns, prompts, tools, window):
+def _desktop(root, data, threads, resolver, turns, prompts, tools, window):
     fields = ("thread_id", "turn_id", "started_at", "completed_at", "duration_ms", "status")
     required = {"thread_id", "turn_id", "started_at", "completed_at"}
     try:
@@ -404,7 +542,7 @@ def _desktop(root, data, threads, turns, prompts, tools, window):
                 if start is None or start >= window.end or (end or start) < window.start:
                     continue
                 metadata = threads.get(thread, {})
-                project = workspace_key(metadata.get("cwd"))
+                project = resolver.for_thread(thread)
                 current = turns.get(key)
                 status = str(row["status"] or "open")
                 if logged_bounds or current is None or (current.end is None and end is not None):
@@ -433,7 +571,9 @@ def _desktop(root, data, threads, turns, prompts, tools, window):
                     item = decode(raw, data.coverage)
                     item_id = row["item_id"] or index
                     if row["item_type"] == "userMessage":
-                        _add_prompt(prompts, key, 3, item_id, thread, stamp, project, _text(item.get("content")))
+                        thread_model = model_name(threads.get(thread, {}).get("model"))
+                        _add_prompt(prompts, key, 3, item_id, thread, stamp, project,
+                                    _text(item.get("content")), "" if thread_model == "unknown" else thread_model)
                     elif (call := _item_call(item, stamp)) is not None:
                         tools[key].setdefault(call.category, {}).setdefault(3, {})[str(item_id)] = call
     except sqlite3.Error:
@@ -443,12 +583,20 @@ def _desktop(root, data, threads, turns, prompts, tools, window):
 def collect(root: Path, window: Window) -> SourceData:
     root = root.resolve()
     data = SourceData("codex")
-    threads = _state(root, data)
+    threads, resolver = _state(root, data)
     paths = set(_paths(root))
+    path_to_threads = defaultdict(set)
+    recorded_total = 0
     for thread, metadata in threads.items():
         created = epoch(metadata.get("created_at_ms")) or epoch(metadata.get("created_at"))
-        if created is not None and window.contains(created):
+        updated = epoch(metadata.get("updated_at_ms")) or epoch(metadata.get("updated_at"))
+        active_in_window = (
+            (created is not None and window.contains(created))
+            or (updated is not None and window.contains(updated))
+        )
+        if active_in_window:
             data.sessions[thread] = _subagent(metadata)
+            recorded_total += count(metadata.get("tokens_used"))
         stored = metadata.get("rollout_path")
         if not isinstance(stored, str) or not stored:
             continue
@@ -457,12 +605,23 @@ def collect(root: Path, window: Window) -> SourceData:
             path = (root / path).resolve()
             if path.is_relative_to(root) and path.suffix == ".jsonl" and path.is_file():
                 paths.add(path)
+                path_to_threads[path].add(thread)
         except (OSError, RuntimeError):
             continue
+    data.recorded_tokens = recorded_total
     data.coverage["transcripts"] = len(paths)
     turns, prompts, tools, usage = {}, defaultdict(dict), defaultdict(dict), defaultdict(dict)
+    rollout_usage_threads = set()
     for path in sorted(paths):
-        source_turns, source_prompts, source_tools, source_usage = _read_rollout(path, data, threads, window)
+        rollout_thread, source_turns, source_prompts, source_tools, source_usage = _read_rollout(
+            path, data, threads, resolver, window
+        )
+        if source_usage:
+            rollout_usage_threads.add(rollout_thread)
+            rollout_usage_threads.update(path_to_threads.get(path, ()))
+            file_tid = path.stem[-36:] if len(path.stem) >= 36 else path.stem
+            if file_tid in threads:
+                rollout_usage_threads.add(file_tid)
         _merge_turns(turns, source_turns)
         for key, groups in source_prompts.items():
             for priority, group in groups.items():
@@ -480,7 +639,7 @@ def collect(root: Path, window: Window) -> SourceData:
                 previous = usage[key].get(priority, {})
                 if len(group) > len(previous):
                     usage[key][priority] = group
-    _desktop(root, data, threads, turns, prompts, tools, window)
+    _desktop(root, data, threads, resolver, turns, prompts, tools, window)
     data.turns.extend(turn for turn in turns.values()
                       if turn.start < window.end
                       and (turn.end > window.start if turn.end is not None else window.contains(turn.start)))
@@ -494,4 +653,15 @@ def collect(root: Path, window: Window) -> SourceData:
         records = groups[rank].values()
         data.coverage["response_usage" if rank else "counter_delta_usage"] += len(records)
         data.usage.extend(records)
+    for thread, metadata in threads.items():
+        if thread in rollout_usage_threads:
+            continue
+        state_tokens = count(metadata.get("tokens_used"))
+        if not state_tokens:
+            continue
+        stamp = (epoch(metadata.get("updated_at_ms")) or epoch(metadata.get("updated_at"))
+                 or epoch(metadata.get("created_at_ms")) or epoch(metadata.get("created_at")))
+        if stamp is not None and window.contains(stamp):
+            data.usage.append(Usage(stamp, model_name(metadata.get("model")), other=state_tokens))
+            data.coverage["state_counter_usage"] += 1
     return data

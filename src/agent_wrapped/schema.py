@@ -58,6 +58,7 @@ class Prompt:
     emphatic: bool = False
     review: bool = False
     revision: bool = False
+    model: str = ""
 
 
 @dataclass(frozen=True)
@@ -103,6 +104,7 @@ class SourceData:
     tools: list[ToolCall] = field(default_factory=list)
     coverage: Counter[str] = field(default_factory=Counter)
     sessions: dict[str, bool] = field(default_factory=dict)  # Session ID → subagent.
+    recorded_tokens: int = 0
 
 
 @dataclass(frozen=True)

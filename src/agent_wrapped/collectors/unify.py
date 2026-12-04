@@ -34,13 +34,14 @@ def merge(sources: list[SourceData], window: Window, demo=False) -> Metrics:
     daily = Counter()
     by_day, by_thread = defaultdict(list), defaultdict(list)
     thread_projects, project_turns, thread_turns = defaultdict(Counter), defaultdict(list), defaultdict(list)
-    project_prompts, models, languages, tools = Counter(), Counter(), Counter(), Counter()
+    project_prompts, models, model_prompts, languages, tools = Counter(), Counter(), Counter(), Counter(), Counter()
     platforms, coverage = {}, {}
-    total_input = cache_read = cache_write = output = other = 0
+    total_input = cache_read = cache_write = output = other = recorded_state = 0
     timed = estimated = interrupted = open_turns = 0
     cost = Cost()
     for source in sources:
         name = source.platform
+        recorded_state += source.recorded_tokens
         source_prompts = [prompt for prompt in source.prompts if window.contains(prompt.time)]
         source_usage = [usage for usage in source.usage if window.contains(usage.time)]
         source_tools = [tool for tool in source.tools if window.contains(tool.time)]
@@ -56,6 +57,8 @@ def merge(sources: list[SourceData], window: Window, demo=False) -> Metrics:
             prompts.append((name, prompt))
             by_thread[thread].append(prompt)
             session_ids.setdefault(prompt.thread, False)
+            if prompt.model and prompt.model != "unknown":
+                model_prompts[prompt.model] += 1
             if prompt.project:
                 project_prompts[prompt.project] += 1
                 thread_projects[thread][prompt.project] += 1
@@ -144,12 +147,14 @@ def merge(sources: list[SourceData], window: Window, demo=False) -> Metrics:
     if window.year is not None:
         first = max(date(window.year, 1, 1), first) if first else None
         last = min(date(window.year, 12, 31), last) if last else None
+    observed_total = total_input + cache_read + cache_write + output + other
     return Metrics(
         window.year, demo, first, last, platforms,
         {day.isoformat(): count for day, count in sorted(daily.items())}, timing,
-        {"total": total_input + cache_read + cache_write + output + other,
+        {"total": observed_total, "recorded": max(observed_total, recorded_state),
          "input": total_input, "cache_read": cache_read, "cache_write": cache_write,
-         "output": output, "unclassified": other, "by_model": _rank(models)},
+         "output": output, "unclassified": other, "by_model": _rank(models),
+         "prompts_by_model": _rank(model_prompts)},
         cost.summary(), clock(hours), behavior(scoped_prompts, interrupted, timing["peak_concurrent_sessions"],
                                               tools["Subagents"]),
         _streak(daily), peak, longest, projects, _rank(languages), _rank(tools), coverage,

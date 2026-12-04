@@ -101,15 +101,28 @@ class PrivacyAndMergeTests(unittest.TestCase):
         self.assertEqual(report.platforms["codex"]["subagent_sessions"], 2)
         self.assertEqual(report.platforms["codex"]["sessions"], 3)
         html = build_html(report, "Test")
-        self.assertIn("2 main chats. 2 subagent sessions.", html)
-        self.assertIn("<strong>3</strong> sessions running at once.", html)
+        self.assertIn("2 main chats, and the subagents had 2 of their own. This was a group project.", html)
+        self.assertIn("<strong>3</strong> sessions running at once at the peak.", html)
 
-    def test_codenames_are_stable_across_order_and_window(self):
+    def test_codenames_are_stable_clean_and_hash_free(self):
         a = workspace_key(r"C:\Projects\Secret\.")
         b = workspace_key("/work/secret")
         self.assertEqual(a, "c:/projects/secret")
-        self.assertEqual(project_labels({a})[a].codename, project_labels({a, b})[a].codename)
-        self.assertNotEqual(project_labels({a, b})[a].codename, project_labels({a, b})[b].codename)
+        codename_a = project_labels({a})[a].codename
+        self.assertEqual(codename_a, project_labels({a, b})[a].codename)
+        self.assertNotEqual(codename_a, project_labels({a, b})[b].codename)
+        self.assertEqual(len(codename_a.split()), 3)
+        self.assertTrue(codename_a.startswith("Project "))
+
+    def test_prompt_evolution_across_months(self):
+        early = [Prompt("e", datetime(2026, 8, 10, 12).timestamp() + i * 100, "", 30, review=(i < 1)) for i in range(12)]
+        late = [Prompt("l", datetime(2026, 11, 10, 12).timestamp() + i * 100, "", 16, review=(i < 6)) for i in range(12)]
+        stats = behavior(early + late, 0, 1, 0)
+        evo = stats["evolution"]
+        self.assertIsNotNone(evo)
+        self.assertEqual((evo["early_label"], evo["late_label"]), ("Aug", "Nov"))
+        self.assertEqual((evo["early_median_words"], evo["late_median_words"]), (30, 16))
+        self.assertGreater(evo["late_review_rate"], evo["early_review_rate"])
 
     def test_merges_both_sources_and_exports_only_project_codenames(self):
         window = Window.for_year(2026)

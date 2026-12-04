@@ -52,7 +52,7 @@ def generate(window: Window, source="all") -> list[SourceData]:
                 model = MODELS[key][min(today.month * len(MODELS[key]) // 13, len(MODELS[key]) - 1)]
                 for index in range(total_prompts):
                     stamp = start + 35 * index if index < 3 and offset % 7 == 0 else start + 475 * index
-                    prompt = inspect_prompt(thread, stamp, workspace, rng.choice(LINES))
+                    prompt = inspect_prompt(thread, stamp, workspace, rng.choice(LINES), model)
                     if prompt:
                         data.prompts.append(prompt)
                     elapsed = rng.randrange(50, 640)

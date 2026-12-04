@@ -99,6 +99,12 @@ def collect(root: Path, window: Window) -> SourceData:
                 if message.get("model") == "<synthetic>":
                     continue
                 if active and not child:
+                    if model != "unknown" and active_id in prompts and not prompts[active_id].model:
+                        p = prompts[active_id]
+                        prompts[active_id] = p.__class__(
+                            p.thread, p.time, p.project, p.words, p.polite,
+                            p.pushback, p.emphatic, p.review, p.revision, model,
+                        )
                     if message.get("stop_reason") in ("end_turn", "stop_sequence", "max_tokens", "refusal"):
                         terminal = stamp
                     elif message.get("stop_reason") == "tool_use" or any(

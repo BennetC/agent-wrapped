@@ -5,8 +5,8 @@ from html import escape
 from importlib.resources import files
 import re
 
-from .chapters import (compact, date_range, duration, model_label, platform_title, project,
-                       render_chapters, render_methods)
+from .chapters import (compact, compact_tokens, date_range, duration, model_label, platform_title,
+                       project, render_chapters, render_methods, whole_count)
 from ..schema import Metrics, PLATFORMS
 
 MARKER = re.compile(r'@@([A-Z_]+)@@')
@@ -53,9 +53,10 @@ def build_html(metrics: Metrics, name: str, anonymize: bool = False) -> str:
         "TICKET_NAME": f"{escape(possessive)} {edition}",
         "TICKET_PROJECT": ticket_project,
         "DATE_RANGE": date_range(metrics),
-        "MESSAGE_COUNT": compact(sum(item["prompts"] for item in metrics.platforms.values())),
+        "MESSAGE_COUNT": whole_count(sum(item["prompts"] for item in metrics.platforms.values())),
         "ROUND_TURN_HOURS": duration(metrics.time["wall_seconds"]),
-        "RECORDED_TOKENS": compact(metrics.tokens["total"]),
+        "TOKEN_LABEL": "Recorded tokens",
+        "RECORDED_TOKENS": compact_tokens(metrics.tokens.get("recorded", metrics.tokens["total"])),
         "LONGEST_STREAK": f'{metrics.streak["days"]} day' + ("" if metrics.streak["days"] == 1 else "s"),
         "TOP_MODEL": escape(model_label(top_model)) if top_model != "unknown" else "—",
         "METHODS": render_methods(metrics, anonymize),

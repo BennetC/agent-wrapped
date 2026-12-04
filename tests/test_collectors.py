@@ -51,6 +51,28 @@ class CollectorTests(unittest.TestCase):
         self.assertTrue(data.prompts[0].polite)
         self.assertEqual(data.sessions, {"c1": False, "c2": True})
 
+    def test_codex_groups_worktrees_and_records_state_tokens(self):
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            stamp = 1_772_748_000
+            with closing(sqlite3.connect(root / "state_5.sqlite")) as db, db:
+                db.execute("CREATE TABLE projects (id TEXT, name TEXT)")
+                db.execute("CREATE TABLE project_roots (project_id TEXT, path TEXT)")
+                db.execute("CREATE TABLE threads (id TEXT, cwd TEXT, source TEXT, created_at INTEGER, tokens_used INTEGER, git_origin_url TEXT, model TEXT)")
+                db.execute("INSERT INTO projects VALUES ('p1', 'Orbit')")
+                db.execute("INSERT INTO project_roots VALUES ('p1', '/work/Social-Tracker')")
+                db.execute("INSERT INTO threads VALUES ('t1', '/work/Social-Tracker', 'cli', ?, 5000, 'https://github.com/u/Orbit.git', 'gpt-6.1-sol')", (stamp,))
+                db.execute("INSERT INTO threads VALUES ('t2', '/home/.codex/worktrees/8d85/Social-Tracker', 'cli', ?, 3000, 'https://github.com/u/Orbit.git', 'gpt-6.2-sol')", (stamp,))
+            with closing(sqlite3.connect(root / "thread_history_2.sqlite")) as db, db:
+                db.execute("CREATE TABLE thread_turns (thread_id TEXT, turn_id TEXT, started_at INTEGER, completed_at INTEGER, status TEXT)")
+                db.execute("INSERT INTO thread_turns VALUES ('t1','k1',?,?,'completed')", (stamp, stamp + 60))
+                db.execute("INSERT INTO thread_turns VALUES ('t2','k2',?,?,'completed')", (stamp + 100, stamp + 160))
+            data = codex.collect(root, Window.for_year(2026))
+        self.assertEqual(data.recorded_tokens, 8000)
+        self.assertEqual({turn.project for turn in data.turns}, {"project:Orbit"})
+        self.assertEqual({u.model: u.other for u in data.usage}, {"gpt-6.1-sol": 5000, "gpt-6.2-sol": 3000})
+        self.assertEqual(data.coverage["state_counter_usage"], 2)
+
     def test_codex_uses_closed_desktop_boundaries_when_both_sources_are_present(self):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
