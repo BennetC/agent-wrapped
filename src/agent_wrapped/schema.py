@@ -102,6 +102,7 @@ class SourceData:
     usage: list[Usage] = field(default_factory=list)
     tools: list[ToolCall] = field(default_factory=list)
     coverage: Counter[str] = field(default_factory=Counter)
+    sessions: dict[str, bool] = field(default_factory=dict)  # Session ID → subagent.
 
 
 @dataclass(frozen=True)

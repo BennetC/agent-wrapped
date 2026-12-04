@@ -57,7 +57,7 @@ def codex_fixture(root: Path):
         row("token_usage_record", 3, turn_id="first", response_id="response1", usage=usage(80, 60, 10)),
         event("token_count", 4, info={"total_token_usage": usage(80, 60, 10),
                                     "last_token_usage": usage(80, 60, 10)}),
-        event("task_complete", 8, turn_id="first", duration_ms=7000),
+        event("task_complete", 8, turn_id="first", duration_ms=1000),
         event("task_started", 9, turn_id="second"),
         row("turn_context", 9, turn_id="second", model="gpt-5.3-codex"),
         event("user_message", 10, turn_id="second", message="STOP!!!"),

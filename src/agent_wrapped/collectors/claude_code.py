@@ -55,6 +55,12 @@ def collect(root: Path, window: Window) -> SourceData:
             message = obj(row.get("message"))
             content = blocks(message.get("content"))
             child = sidechain or row.get("isSidechain") or row.get("agentId")
+            if child and role in ("user", "assistant") and window.contains(stamp):
+                agent = row.get("agentId")
+                if not isinstance(agent, str) or not agent:
+                    agent = path.stem.removeprefix("agent-") if sidechain else ""
+                if agent:
+                    data.sessions[f"agent:{agent.removeprefix('agent-')}"] = True
             if role == "user":
                 for item in content:
                     if item.get("type") == "tool_result" and not item.get("is_error"):
@@ -87,6 +93,8 @@ def collect(root: Path, window: Window) -> SourceData:
                                             active.project, "completed")
                     active, terminal = None, None
             elif role == "assistant" and not row.get("isApiErrorMessage"):
+                if not child and window.contains(stamp) and message.get("model") != "<synthetic>":
+                    data.sessions.setdefault(thread, False)
                 model = model_name(message.get("model"))
                 if message.get("model") == "<synthetic>":
                     continue

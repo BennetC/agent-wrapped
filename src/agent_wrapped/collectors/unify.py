@@ -7,7 +7,7 @@ from datetime import date, datetime, timedelta
 from ..analytics.anonymize import project_labels
 from ..analytics.pricing import Cost
 from ..analytics.signals import behavior, clock
-from ..analytics.timing import clip, daily_intervals, interval_metrics
+from ..analytics.timing import clip, daily_intervals, interval_metrics, merge_intervals
 from ..schema import Metrics, SourceData, Window
 
 
@@ -45,7 +45,7 @@ def merge(sources: list[SourceData], window: Window, demo=False) -> Metrics:
         source_usage = [usage for usage in source.usage if window.contains(usage.time)]
         source_tools = [tool for tool in source.tools if window.contains(tool.time)]
         platform_intervals = []
-        session_ids = set()
+        session_ids = source.sessions.copy()
         for prompt in source_prompts:
             local = datetime.fromtimestamp(prompt.time)
             thread = (name, prompt.thread)
@@ -55,12 +55,14 @@ def merge(sources: list[SourceData], window: Window, demo=False) -> Metrics:
             timestamps.append(prompt.time)
             prompts.append((name, prompt))
             by_thread[thread].append(prompt)
-            session_ids.add(prompt.thread)
+            session_ids.setdefault(prompt.thread, False)
             if prompt.project:
                 project_prompts[prompt.project] += 1
                 thread_projects[thread][prompt.project] += 1
         for turn in source.turns:
             span = clip(turn.start, turn.end, window)
+            if span or window.contains(turn.start):
+                session_ids[turn.thread] = session_ids.get(turn.thread, False) or turn.subagent
             if span:
                 timestamps.extend(span)
                 intervals.append(span)
@@ -70,7 +72,6 @@ def merge(sources: list[SourceData], window: Window, demo=False) -> Metrics:
                     project_turns[turn.project].append(span)
                     if not thread_projects[name, turn.thread]:
                         thread_projects[name, turn.thread][turn.project] += 1
-                session_ids.add(turn.thread)
                 timed += 1
                 estimated += turn.estimated
             if window.contains(turn.start) and turn.end is None:
@@ -91,14 +92,18 @@ def merge(sources: list[SourceData], window: Window, demo=False) -> Metrics:
             tools[call.category] += 1
             languages.update(call.languages)
         coverage[name] = dict(sorted(source.coverage.items()))
-        if source_prompts or source_usage or source_tools or platform_intervals:
+        if session_ids or source_usage or source_tools:
+            subagents = sum(session_ids.values())
             platforms[name] = {
                 "prompts": len(source_prompts), "sessions": len(session_ids),
+                "main_sessions": len(session_ids) - subagents, "subagent_sessions": subagents,
                 "tokens": sum(item.tokens for item in source_usage),
                 "tool_calls": len(source_tools), **interval_metrics(platform_intervals),
             }
     scoped_prompts = [replace(prompt, thread=f"{platform}:{prompt.thread}") for platform, prompt in prompts]
+    session_spans = (span for spans in thread_turns.values() for span in merge_intervals(spans))
     timing = {"timed_turns": timed, "estimated_turns": estimated, "open_turns": open_turns,
+              "peak_concurrent_sessions": interval_metrics(session_spans)["peak_concurrent"],
               **interval_metrics(intervals)}
 
     keys = set(project_turns) | set(project_prompts)
@@ -145,7 +150,7 @@ def merge(sources: list[SourceData], window: Window, demo=False) -> Metrics:
         {"total": total_input + cache_read + cache_write + output + other,
          "input": total_input, "cache_read": cache_read, "cache_write": cache_write,
          "output": output, "unclassified": other, "by_model": _rank(models)},
-        cost.summary(), clock(hours), behavior(scoped_prompts, interrupted, timing["peak_concurrent"],
+        cost.summary(), clock(hours), behavior(scoped_prompts, interrupted, timing["peak_concurrent_sessions"],
                                               tools["Subagents"]),
         _streak(daily), peak, longest, projects, _rank(languages), _rank(tools), coverage,
     )

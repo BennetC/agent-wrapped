@@ -40,6 +40,23 @@ def interval_metrics(intervals: Iterable[Interval]) -> dict:
     }
 
 
+def merge_intervals(intervals: Iterable[Interval]) -> Iterable[Interval]:
+    """Union one session's turn intervals before measuring concurrent sessions."""
+    current = None
+    for start, end in sorted(intervals):
+        if end <= start:
+            continue
+        if current is None:
+            current = (start, end)
+        elif start <= current[1]:
+            current = (current[0], max(current[1], end))
+        else:
+            yield current
+            current = (start, end)
+    if current is not None:
+        yield current
+
+
 def daily_intervals(interval: Interval) -> Iterable[tuple[date, Interval]]:
     """Split at local midnight, including days that change daylight-saving offset."""
     start, end = interval

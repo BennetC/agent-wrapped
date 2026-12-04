@@ -54,7 +54,7 @@ Generation reads local history in place. The HTML embeds the artwork, fonts, and
 
 Use `--anonymize` before sharing a story file. **Hide projects** changes visible names and the downloaded PNG, while the HTML source still contains the original display names. If you also want a generic recap name, pass `--name Your`.
 
-- **Codex** reads linked Desktop SQLite metadata and live or archived rollouts. CLI-only histories work from JSONL. Usage comes from per-response records or observed legacy counter deltas.
+- **Codex** reads linked Desktop SQLite metadata and live or archived rollouts. CLI-only histories work from JSONL. Observed usage comes from per-response records or legacy rollout counter increases. The Desktop session counter is a lifetime snapshot and may cover more history when the underlying rollout is unavailable.
 - **Claude Code** reads project transcripts and deduplicates streamed usage by response ID. Timing uses logged durations when present, or an authored prompt and an observed terminal response. Partial and missing coverage is reported in the finale.
 - **API value** estimates standard, short-context API rates in USD by model and UTC usage date. The totals use observed tokens and include cache read and write rates. Unknown or pre-price models use GPT‑5.2-class or Claude Sonnet 4.6-class reference rates. The finale reports fallback coverage and excludes premium tiers, separate tool fees, and subscription charges. [OpenAI pricing](https://developers.openai.com/api/docs/pricing) · [OpenAI release and pricing changes](https://developers.openai.com/api/docs/changelog) · [Anthropic pricing](https://platform.claude.com/docs/en/about-claude/pricing) · [Anthropic model releases](https://www.anthropic.com/news/models)
 

@@ -248,6 +248,9 @@ def _model_panel(metrics, models):
 def render_chapters(m: Metrics, anonymize: bool):
     count = sum(m.daily.values())
     time = m.time
+    main_chats = sum(row["main_sessions"] for row in m.platforms.values())
+    subagents = sum(row["subagent_sessions"] for row in m.platforms.values())
+    peak_sessions = time["peak_concurrent_sessions"]
     busiest = m.peak
     longest = m.longest
     behavior = m.behavior
@@ -308,13 +311,14 @@ def render_chapters(m: Metrics, anonymize: bool):
         chapter("time", "feature measured", "Time on the clock",
                 f'<span class="hero-number">{duration(time["wall_seconds"])}</span> on the clock.'
                 if time["timed_turns"] else "Off the<span>clock.</span>", "Time on the clock",
-                body=reveal(f'{time["peak_concurrent"]:,} turns running at once at the peak.'
-                            if time["timed_turns"] else "No elapsed turns were logged."),
+                body=(reveal(f'<strong>{peak_sessions:,}</strong> {"session" if peak_sessions == 1 else "sessions"} running at once.')
+                      + reveal("Peak concurrent sessions", "context", 220)
+                      if time["timed_turns"] else reveal("No elapsed turns were logged.")),
                 panel=artwork("TIME"), cue="opening"),
         chapter("volume", "volume", "You had a lot to say",
                 f'<span class="number">{compact(count)}</span> prompts.', "User prompts",
-                body=reveal(f'{sum(row["sessions"] for row in m.platforms.values()):,} chats. '
-                            'Some things take a follow-up.' if count else "A quiet stretch for your keyboard."),
+                body=reveal(f'{main_chats:,} main {"chat" if main_chats == 1 else "chats"}. '
+                            f'{subagents:,} subagent {"session" if subagents == 1 else "sessions"}.'),
                 panel=artwork("MESSAGES")),
         chapter("streak", "streak", "Your longest streak",
                 f'<span class="streak-number">{streak["days"]}</span> {"day" if streak["days"] == 1 else "days"}'
@@ -351,8 +355,8 @@ def render_chapters(m: Metrics, anonymize: bool):
                 f'{escape(top_model)}<span>on repeat.</span>' if top_model != "Unknown model" else "Model<span>mix.</span>",
                 "Your models", body=reveal("Ranked by observed tokens.") if ranked else reveal("No model usage surfaced."),
                 panel=_model_panel(m, ranked), cue="models"),
-        chapter("tokens", "tokens", "The token count",
-                f'<span class="number">{compact(tokens["total"])}</span> tokens.', "Recorded tokens",
+        chapter("tokens", "tokens", "Observed token usage",
+                f'<span class="number">{compact(tokens["total"])}</span> tokens.', "Observed tokens",
                 body=reveal(f'{ratio:.0%} of recorded input tokens came from the cache.' if ratio is not None
                             else "A count of the tokens your history recorded."),
                 panel=artwork("TOKENS")),
@@ -423,11 +427,14 @@ def render_methods(m, anonymize):
       morning is 05:00–11:59 and afternoon is 12:00–17:59. Night includes 18:00–04:59.</p>
       <ul>{stats}{coverage}</ul>
       {lead}
-      <p>Elapsed time merges overlapping intervals across both tools. Peak concurrency counts overlapping
-      turns. {m.time["timed_turns"]:,} timed turns include {m.time["estimated_turns"]:,} Claude turns estimated
+      <p>Elapsed time uses logged start and end times and merges overlapping intervals across both tools.
+      Peak concurrency counts simultaneously active sessions, merging overlapping turns in the same session first.
+      Chat and subagent counts include sessions created or active during the edition.
+      {m.time["timed_turns"]:,} timed turns include {m.time["estimated_turns"]:,} Claude turns estimated
       from a prompt and a terminal response. {m.time["open_turns"]:,} unfinished or unclosed turns had no end
       timestamp. Project time also merges overlaps. The longest chat ranks chats with prompts by elapsed time, then prompt count.</p>
-      <p>Codex usage uses per-response records or observed cumulative deltas where available. Claude usage
+      <p>Codex observed usage uses per-response records or increases in cumulative rollout counters.
+      Desktop's lifetime session snapshots can cover usage whose underlying rollout is unavailable. Claude usage
       groups repeated entries by response ID. Output already includes reasoning where logged. Total-only
       tokens add to volume without a cost estimate ({m.tokens["unclassified"]:,} tokens).
       Tool counts include recorded attempts. Language counts use recognized extensions on file-edit calls,

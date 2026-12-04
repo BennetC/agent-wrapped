@@ -85,6 +85,25 @@ class SignalTests(unittest.TestCase):
 
 
 class PrivacyAndMergeTests(unittest.TestCase):
+    def test_session_split_and_peak_count_unique_sessions(self):
+        window = Window.for_year(2026)
+        stamp = window.start + 100
+        codex = SourceData("codex", turns=[
+            Turn("main", stamp, stamp + 20, "", "completed"),
+            Turn("main", stamp + 2, stamp + 8, "", "completed"),
+            Turn("child", stamp + 3, stamp + 10, "", "completed", subagent=True),
+        ], sessions={"main": False, "child": True, "child-without-timeline": True})
+        claude = SourceData("claude", turns=[Turn("main", stamp + 4, stamp + 12, "", "completed")])
+        report = merge([codex, claude], window)
+        self.assertEqual(report.time["peak_concurrent"], 4)
+        self.assertEqual(report.time["peak_concurrent_sessions"], 3)
+        self.assertEqual(report.platforms["codex"]["main_sessions"], 1)
+        self.assertEqual(report.platforms["codex"]["subagent_sessions"], 2)
+        self.assertEqual(report.platforms["codex"]["sessions"], 3)
+        html = build_html(report, "Test")
+        self.assertIn("2 main chats. 2 subagent sessions.", html)
+        self.assertIn("<strong>3</strong> sessions running at once.", html)
+
     def test_codenames_are_stable_across_order_and_window(self):
         a = workspace_key(r"C:\Projects\Secret\.")
         b = workspace_key("/work/secret")

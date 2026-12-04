@@ -86,7 +86,8 @@ def _paths(root):
 
 def available(root: Path) -> bool:
     root = root.resolve()
-    return bool(_paths(root) or safe_paths(root, "thread_history_*.sqlite", root))
+    return bool(_paths(root) or safe_paths(root, "thread_history_*.sqlite", root)
+                or safe_paths(root, "state_*.sqlite", root))
 
 
 def _records(path, coverage):
@@ -217,7 +218,8 @@ def _raw_call(item, stamp):
 
 def _subagent(meta):
     source = meta.get("source")
-    return bool(meta.get("parent_thread_id") or meta.get("agent_role")
+    return bool(meta.get("thread_source") == "subagent" or meta.get("parent_thread_id")
+                or meta.get("agent_role")
                 or (isinstance(source, dict) and "subagent" in source)
                 or (isinstance(source, str) and "subagent" in source.casefold()))
 
@@ -246,6 +248,9 @@ def _read_rollout(path, data, threads, window):
             boundary = marker if type(marker) is int else None
             if (payload.get("forked_from_id") or payload.get("parent_thread_id")) and boundary is None:
                 data.coverage["inherited_boundaries_unknown"] += 1
+            created = epoch(payload.get("timestamp")) or epoch(row.get("timestamp"))
+            if created is not None and window.contains(created):
+                data.sessions[thread] = data.sessions.get(thread, False) or child
             continue
         ordinal = row.get("ordinal")
         metadata = obj(row.get("metadata"))
@@ -278,8 +283,7 @@ def _read_rollout(path, data, threads, window):
             closed = epoch(payload.get("completed_at")) or stamp
             duration = count(payload.get("duration_ms"))
             explicit = epoch(payload.get("started_at"))
-            if duration > 0 and turn_id in starts:
-                # The duration is monotonic. Keep the higher-resolution rollout finish when available.
+            if explicit is None and turn_id not in starts and duration:
                 explicit = closed - duration / 1000
             status = "interrupted" if tag in {"turn_aborted", "turn_interrupted"} else (
                 "failed" if payload.get("error") else "completed")
@@ -370,15 +374,13 @@ def _state(root, data):
     try:
         with _database(root, "state", "threads", {"id"}, data.coverage) as db:
             if db is not None:
-                fields = ("id", "cwd", "source", "rollout_path", "agent_role", "attached_thread_parent_id")
+                fields = ("id", "cwd", "source", "thread_source", "rollout_path", "agent_role",
+                          "created_at_ms", "created_at")
                 threads.update((str(row["id"]), dict(row)) for row in _select(db, "threads", fields))
                 if {"parent_thread_id", "child_thread_id"} <= _columns(db, "thread_spawn_edges"):
                     for parent, child in db.execute("SELECT parent_thread_id, child_thread_id FROM thread_spawn_edges"):
                         if child in threads:
                             threads[child]["parent_thread_id"] = parent
-                for item in threads.values():
-                    if item.get("attached_thread_parent_id"):
-                        item.setdefault("parent_thread_id", item["attached_thread_parent_id"])
     except sqlite3.Error:
         data.coverage["sqlite_read_errors"] += 1
     return threads
@@ -396,16 +398,19 @@ def _desktop(root, data, threads, turns, prompts, tools, window):
                 key = str(row["turn_id"])
                 thread = str(row["thread_id"])
                 start, end = epoch(row["started_at"]), epoch(row["completed_at"])
+                logged_bounds = start is not None and end is not None and end >= start
+                if start is None and end is not None and count(row["duration_ms"]):
+                    start = end - row["duration_ms"] / 1000
                 if start is None or start >= window.end or (end or start) < window.start:
                     continue
                 metadata = threads.get(thread, {})
                 project = workspace_key(metadata.get("cwd"))
-                desktop_start = end - row["duration_ms"] / 1000 if end and count(row["duration_ms"]) else start
                 current = turns.get(key)
                 status = str(row["status"] or "open")
-                if current is None or (current.end is None and end is not None):
-                    turns[key] = Turn(thread, desktop_start, end, project, status,
-                                      subagent=_subagent(metadata))
+                if logged_bounds or current is None or (current.end is None and end is not None):
+                    observed_project = current.project if current and current.project else project
+                    turns[key] = Turn(thread, start, end, observed_project, status,
+                                      subagent=_subagent(metadata) or bool(current and current.subagent))
                 if key not in prompts or key not in tools:
                     missing.append((thread, key, start, project))
 
@@ -440,7 +445,10 @@ def collect(root: Path, window: Window) -> SourceData:
     data = SourceData("codex")
     threads = _state(root, data)
     paths = set(_paths(root))
-    for metadata in threads.values():
+    for thread, metadata in threads.items():
+        created = epoch(metadata.get("created_at_ms")) or epoch(metadata.get("created_at"))
+        if created is not None and window.contains(created):
+            data.sessions[thread] = _subagent(metadata)
         stored = metadata.get("rollout_path")
         if not isinstance(stored, str) or not stored:
             continue
