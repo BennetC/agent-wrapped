@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "agent-wrapped"
+version = "1.0.0"
+description = "An offline year-in-review for your Codex and Claude Code history."
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE"]
+dependencies = []
+
+[project.scripts]
+agent-wrapped = "agent_wrapped.cli:main"
+
+[project.urls]
+Repository = "https://github.com/BennetC/agent-wrapped"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+"agent_wrapped.render" = ["story.html", "sound.js", "assets/*.jpg", "assets/*.ttf", "assets/*-OFL.txt"]

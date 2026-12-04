@@ -1,0 +1,128 @@
+from datetime import date, datetime
+from decimal import Decimal
+import unittest
+
+from agent_wrapped.analytics.anonymize import project_labels, workspace_key
+from agent_wrapped.analytics.pricing import Cost, rate_at
+from agent_wrapped.analytics.signals import behavior, inspect_prompt
+from agent_wrapped.analytics.timing import clip, interval_metrics
+from agent_wrapped.collectors.unify import merge
+from agent_wrapped.render.build import build_html
+from agent_wrapped.schema import Prompt, SourceData, Turn, Usage, Window
+
+
+class TimingTests(unittest.TestCase):
+    def test_overlap_touching_and_invalid_intervals(self):
+        self.assertEqual(interval_metrics([(0, 10), (2, 8), (10, 14), (3, 5),
+                                           (13, 16), (20, 20), (22, 21)]),
+                         {"agent_seconds": 25, "wall_seconds": 16, "peak_concurrent": 3})
+        self.assertEqual(interval_metrics([(1, 2), (2, 3)])["peak_concurrent"], 1)
+        self.assertEqual(interval_metrics([])["wall_seconds"], 0)
+
+    def test_clip(self):
+        window = Window.for_year(2026)
+        self.assertEqual(clip(window.start - 20, window.start + 10, window),
+                         (window.start, window.start + 10))
+        self.assertIsNone(clip(window.start - 20, window.start, window))
+        self.assertIsNone(clip(window.start, None, window))
+
+
+class PricingTests(unittest.TestCase):
+    def test_known_historical_rate_changes_and_snapshot(self):
+        first, fallback = rate_at("codex", "gpt-5.6-sol", date(2026, 8, 20))
+        after, post_fallback = rate_at("codex", "gpt-5.6-sol-2026-08-20", date(2026, 8, 21))
+        self.assertEqual((first.input, after.input), (Decimal("5"), Decimal("4")))
+        self.assertFalse(fallback or post_fallback)
+        terra, _ = rate_at("codex", "gpt-5.6-terra", date(2026, 7, 29))
+        self.assertEqual(terra.input, Decimal("2.50"))
+        self.assertTrue(rate_at("claude", "claude-opus-4-9", date(2026, 8, 1))[1])
+        self.assertTrue(rate_at("codex", "gpt-6.2-sol", date(2026, 10, 1))[1])
+        self.assertTrue(rate_at("claude", "claude-mythos-preview", date(2026, 11, 1))[1])
+
+    def test_cache_savings_and_cost_rollup(self):
+        stamp = datetime(2026, 3, 1, 12).timestamp()
+        cost = Cost()
+        cost.add("codex", Usage(stamp, "gpt-5.2", 1_000_000, 1_000_000, 0, 1_000_000))
+        cost.add("claude", Usage(stamp, "claude-sonnet-4-6", 1_000_000, 1_000_000,
+                                 1_000_000, 1_000_000, 400_000))
+        cost.add("codex", Usage(stamp, "unknown", other=8_000_000))
+        totals = cost.summary()
+        self.assertEqual(totals["estimate_usd"], 38.875)
+        self.assertEqual(totals["cache_savings_usd"], 2.625)
+        self.assertEqual(totals["by_month"], {"2026-03": 38.875})
+        self.assertEqual(totals["fallback_records"], 0)
+        self.assertAlmostEqual(sum(record["share"] for record in totals["by_model"].values()), 1)
+
+
+class SignalTests(unittest.TestCase):
+    def test_excludes_code_paths_links_traces_and_paste(self):
+        tick = chr(96)
+        prompt = inspect_prompt("chat", 1, "key", (
+            'Bitte take a look at "/tmp/still broken/test.md".\n'
+            f"{tick * 3}text\nwrong STOP!!!\n{tick * 3}\n"
+            f"Also check {tick}NOPE???{tick} and https://example.com/still-broken. "
+            "Is it a stopwatch?\n"
+            "Traceback (most recent call last):\n"
+            '  File "main.py", line 12, in start\n'
+            '    assert "wrong!!!"\n'
+            "ValueError: still broken\n"
+            + "still broken " * 25
+        ))
+        self.assertTrue(prompt.polite)
+        self.assertFalse(prompt.pushback)
+        self.assertFalse(prompt.emphatic)
+        self.assertIsNone(inspect_prompt("chat", 1, "key", "<system-reminder>NOPE</system-reminder>"))
+        marked = inspect_prompt("chat", 2, "key", "Das funktioniert nicht. STOPP!!!")
+        self.assertTrue(marked.pushback and marked.emphatic)
+
+    def test_retry_bursts_can_include_three_prompts(self):
+        prompts = [Prompt("main", t, "", 3) for t in (1, 30, 70, 180, 190)]
+        prompts += [Prompt("separate", 200, "", 2, polite=True)]
+        stats = behavior(prompts, 1, 0, 0)
+        self.assertEqual(stats["retry_bursts"], 2)
+        self.assertEqual(stats["interruptions"], 1)
+        self.assertEqual(stats["polite"], 1)
+
+
+class PrivacyAndMergeTests(unittest.TestCase):
+    def test_codenames_are_stable_across_order_and_window(self):
+        a = workspace_key(r"C:\Projects\Secret\.")
+        b = workspace_key("/work/secret")
+        self.assertEqual(a, "c:/projects/secret")
+        self.assertEqual(project_labels({a})[a].codename, project_labels({a, b})[a].codename)
+        self.assertNotEqual(project_labels({a, b})[a].codename, project_labels({a, b})[b].codename)
+
+    def test_merges_both_sources_and_exports_only_project_codenames(self):
+        window = Window.for_year(2026)
+        stamp = datetime(2026, 3, 5, 23).timestamp()
+        path = "/a-path/super-secret-project"
+        codex = SourceData("codex", [Prompt("same-id", stamp, path, 4)], [
+            Turn("same-id", stamp, stamp + 100, path, "completed"),
+        ], [Usage(stamp, "gpt-5.2", 100, 100, 0, 40)])
+        claude = SourceData("claude", [Prompt("same-id", stamp + 30, path, 5)], [
+            Turn("same-id", stamp + 25, stamp + 145, path, "completed", True),
+        ], [Usage(stamp, "claude-sonnet-4-6", 200, 300, 10, 25)])
+        merged = merge([codex, claude], window)
+        self.assertEqual(merged.time["wall_seconds"], 145)
+        self.assertEqual(merged.time["agent_seconds"], 220)
+        self.assertEqual(merged.time["peak_concurrent"], 2)
+        self.assertEqual(merged.time["estimated_turns"], 1)
+        self.assertEqual(merged.clock["peak_hour"], 23)
+        self.assertEqual(merged.clock["late_night_share"], 1)
+        self.assertEqual(merged.behavior["retry_bursts"], 0)
+        self.assertEqual(merged.peak["threads"], 2)
+        self.assertEqual(sum(merged.daily.values()), 2)
+        self.assertEqual(len(merged.projects), 1)
+        self.assertEqual(merged.tokens["total"], 775)
+        self.assertNotIn(path, str(merged.to_dict()))
+        self.assertIn("super-secret-project", build_html(merged, "Test"))
+        html = build_html(merged, "Test", anonymize=True)
+        self.assertNotIn("super-secret-project", html)
+        self.assertNotIn("super-secret-project", str(merged.to_dict(True)))
+        self.assertIn("Codex &amp; Claude Code", html)
+        self.assertEqual(html.count('<section class="chapter'), 16)
+        self.assertEqual(html.count("data:image/jpeg;base64,"), 5)
+
+
+if __name__ == "__main__":
+    unittest.main()
