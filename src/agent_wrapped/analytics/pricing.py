@@ -13,7 +13,7 @@ import re
 
 from ..schema import Platform, Usage
 
-PRICING_VERSION = "2026-12-04"
+PRICING_VERSION = "2026-12-05"
 MILLION = Decimal(1_000_000)
 
 
@@ -104,6 +104,21 @@ CLAUDE_ROWS = (
     ("claude-fable-5-2", "2026-11-09", "8", "40", ".025"),
     ("claude-mythos-5-2", "2026-11-09", "8", "40", ".025"),
 )
+GEMINI_ROWS = (
+    ("gemini-2.0-flash", "2025-02-05", ".10", ".025", ".40"),
+    ("gemini-2.5-flash-lite", "2025-06-17", ".10", ".025", ".40"),
+    ("gemini-2.5-flash", "2025-06-17", ".30", ".075", "2.50"),
+    ("gemini-2.5-pro", "2025-06-17", "1.25", ".3125", "10"),
+    ("gemini-3-flash", "2025-12-17", ".50", ".05", "3"),
+    ("gemini-3-pro", "2025-11-18", "2", ".20", "12"),
+    ("gemini-3.1-pro", "2026-02-19", "2", ".20", "12"),
+    ("gemini-4-argon", "2026-10-13", "2", ".10", "10"),
+    ("gemini-4-argon", "2026-12-01", "4", ".20", "20"),
+    ("gemini-4-carbon", "2026-11-10", "2", ".10", "10"),
+    ("gemini-4-carbon", "2026-12-01", "4", ".20", "20"),
+    ("gemini-4-hydrogen", "2026-11-12", "1.50", ".075", "7.50"),
+    ("gemini-4-neon", "2026-11-18", "3", ".15", "15"),
+)
 
 
 def _claude_rate(input_price, output_price, read_factor):
@@ -117,20 +132,34 @@ RATES = {
               for family, day, *prices in OPENAI_ROWS},
     "claude": {(family, date.fromisoformat(day)): _claude_rate(*prices)
                for family, day, *prices in CLAUDE_ROWS},
+    "antigravity": {(family, date.fromisoformat(day)): _rate(*prices)
+                    for family, day, *prices in GEMINI_ROWS},
 }
-FALLBACK = {"codex": _rate("1.75", ".175", "14"), "claude": _claude_rate("3", "15", ".1")}
+FALLBACK = {
+    "codex": _rate("1.75", ".175", "14"),
+    "claude": _claude_rate("3", "15", ".1"),
+    "antigravity": _rate("3", ".15", "15"),
+}
 ALIASES = {"gpt-5.6": "gpt-5.6-sol"}
 SNAPSHOT_SUFFIX = re.compile(r"(?:latest|preview|exp|chat-latest|20\d{6}|20\d{2}-\d{2}-\d{2})\Z")
+EFFORT_SUFFIX = re.compile(r"(?:-tiered)?-(?:minimal|low|medium|high|xhigh|thinking)\Z")
 
 
 @lru_cache(maxsize=4096)
 def rate_at(platform: Platform, model: str, day: date) -> tuple[Rate, bool]:
     normalized = model.lower()
-    if platform == "claude":
+    lookup_platform = platform
+    if platform == "antigravity":
+        normalized = EFFORT_SUFFIX.sub("", normalized)
+        if normalized.startswith("claude-"):
+            lookup_platform = "claude"
+        elif normalized.startswith(("gpt-", "codex-", "o1", "o3", "o4")):
+            lookup_platform = "codex"
+    if lookup_platform == "claude":
         normalized = normalized.replace(".", "-")
     normalized = ALIASES.get(normalized, normalized)
     matches = []
-    for (family, effective), rate in RATES[platform].items():
+    for (family, effective), rate in RATES[lookup_platform].items():
         suffix = normalized.removeprefix(family + "-")
         snapshot = SNAPSHOT_SUFFIX.fullmatch(suffix)
         if normalized == family or (normalized.startswith(family + "-") and snapshot):
@@ -141,7 +170,7 @@ def rate_at(platform: Platform, model: str, day: date) -> tuple[Rate, bool]:
         active = [item for item in matches if item[0] == specificity and item[1] <= day]
         if active:
             return max(active, key=lambda item: item[1])[2], False
-    return FALLBACK[platform], True
+    return FALLBACK[lookup_platform], True
 
 
 class Cost:

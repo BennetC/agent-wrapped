@@ -20,7 +20,17 @@ CLAUDE_TOOLS = {
     "Glob": "Search / read", "WebSearch": "MCP / web", "WebFetch": "MCP / web",
     "Agent": "Subagents", "Task": "Subagents",
 }
-MODEL_NAME = re.compile(r"(?:gpt(?:-|[0-9])|codex-|o[134](?:-|$)|claude-)[a-z0-9._-]{0,90}\Z")
+ANTIGRAVITY_TOOLS = {
+    "run_command": "Shell", "manage_task": "Shell",
+    "edit_file": "File edits", "write_file": "File edits",
+    "read_file": "Search / read",
+    "search_web": "MCP / web", "search_marketplace": "MCP / web",
+    "webview_browser": "MCP / web", "call_mcp_tool": "MCP / web",
+    "invoke_subagent": "Subagents", "define_subagent": "Subagents",
+    "manage_subagents": "Subagents", "send_message": "Subagents",
+    "swarm": "Subagents", "run_workflow": "Subagents",
+}
+MODEL_NAME = re.compile(r"(?:gpt(?:-|[0-9])|codex-|o[134](?:-|$)|claude-|gemini-)[a-z0-9._-]{0,90}\Z")
 
 
 def model_name(value: object) -> str:

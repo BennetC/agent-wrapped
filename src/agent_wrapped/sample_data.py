@@ -26,6 +26,7 @@ MODELS = {
     "codex": ("gpt-5.3-codex", "gpt-5.4", "gpt-5.5", "gpt-5.6-sol", "gpt-6.1-sol"),
     "claude": ("claude-sonnet-4-5", "claude-sonnet-4-6", "claude-opus-4-7",
                "claude-opus-4-8", "claude-sonnet-5-5"),
+    "antigravity": ("gemini-2.5-pro", "gemini-3-flash", "gemini-4-hydrogen-tiered-high", "gemini-4-neon-high"),
 }
 DAY_HOURS = (9, 10, 10, 10, 11, 14, 14, 16, 20, 22, 23, 1)
 
@@ -35,7 +36,7 @@ def generate(window: Window, source="all") -> list[SourceData]:
     year = window.year or 2026
     anchor = datetime(year, 1, 1)
     results = []
-    for key in ("codex", "claude"):
+    for key in ("codex", "claude", "antigravity"):
         if source not in ("auto", "all", key):
             continue
         data = SourceData(key)

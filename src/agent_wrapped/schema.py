@@ -6,8 +6,8 @@ from datetime import date, datetime
 from math import isfinite
 from typing import Literal
 
-Platform = Literal["codex", "claude"]
-PLATFORMS = {"codex": "Codex", "claude": "Claude Code"}
+Platform = Literal["codex", "claude", "antigravity"]
+PLATFORMS = {"codex": "Codex", "claude": "Claude Code", "antigravity": "Antigravity"}
 SCHEMA_VERSION = 1
 
 

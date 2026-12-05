@@ -11,13 +11,13 @@ import tempfile
 import webbrowser
 
 from .analytics.anonymize import clean_label
-from .collectors import claude_code, codex
+from .collectors import antigravity, claude_code, codex
 from .collectors.unify import merge
 from .render.build import build_html
 from .sample_data import generate
 from .schema import Window
 
-COLLECTORS = {"codex": codex, "claude": claude_code}
+COLLECTORS = {"codex": codex, "claude": claude_code, "antigravity": antigravity}
 
 
 def year_value(value):
@@ -32,7 +32,7 @@ def year_value(value):
 
 def parser():
     command = argparse.ArgumentParser(description="Turn local coding agent history into an offline Wrapped story.")
-    command.add_argument("--source", choices=("auto", "all", "codex", "claude"),
+    command.add_argument("--source", choices=("auto", "all", *COLLECTORS),
                          default="auto", help="use every available source by default")
     dates = command.add_mutually_exclusive_group()
     dates.add_argument("--year", metavar="YYYY", type=year_value, help="calendar year in your local timezone")
@@ -46,6 +46,8 @@ def parser():
                          help="Codex home directory")
     command.add_argument("--claude-dir", metavar="PATH", type=Path, default=Path.home() / ".claude",
                          help="Claude Code home directory")
+    command.add_argument("--antigravity-dir", metavar="PATH", type=Path,
+                         help="use one Antigravity data directory instead of detecting App, CLI, and IDE histories")
     command.add_argument("--json-out", metavar="PATH", type=Path, help="also save the aggregate metrics as JSON")
     return command
 
@@ -87,10 +89,12 @@ def main(argv: list[str] | None = None) -> int:
         if args.demo:
             sources = generate(window, args.source)
         else:
-            roots = {"codex": args.codex_dir.expanduser().resolve(),
-                     "claude": args.claude_dir.expanduser().resolve()}
+            codex_root = args.codex_dir.expanduser().resolve()
+            claude_root = args.claude_dir.expanduser().resolve()
+            roots = {"codex": codex_root, "claude": claude_root, "antigravity": args.antigravity_dir}
+            protected_roots = (codex_root, claude_root, *antigravity.history_roots(args.antigravity_dir))
             if any(path is not None and path.is_relative_to(root)
-                   for root in roots.values() for path in (out, json_out)):
+                   for root in protected_roots for path in (out, json_out)):
                 print("Choose an output path outside the source history directories.", file=sys.stderr)
                 return 2
             requested = (args.source,) if args.source in COLLECTORS else tuple(COLLECTORS)

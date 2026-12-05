@@ -53,6 +53,30 @@ class PricingTests(unittest.TestCase):
         self.assertEqual(totals["fallback_records"], 0)
         self.assertAlmostEqual(sum(record["share"] for record in totals["by_model"].values()), 1)
 
+    def test_antigravity_gemini_effort_suffix_pricing_and_merge(self):
+        rate, fallback = rate_at("antigravity", "gemini-4-neon-high", date(2026, 12, 5))
+        self.assertFalse(fallback)
+        self.assertEqual((rate.input, rate.read, rate.output), (Decimal("3"), Decimal(".15"), Decimal("15")))
+        hydrogen, hydrogen_fallback = rate_at("antigravity", "gemini-4-hydrogen-tiered-high", date(2026, 12, 5))
+        self.assertFalse(hydrogen_fallback)
+        self.assertEqual((hydrogen.input, hydrogen.read, hydrogen.output),
+                         (Decimal("1.50"), Decimal(".075"), Decimal("7.50")))
+        self.assertTrue(rate_at("antigravity", "gemini-4-neon-high", date(2026, 11, 17))[1])
+        claude_rate, claude_fallback = rate_at("antigravity", "claude-sonnet-4-6-high", date(2026, 12, 5))
+        self.assertFalse(claude_fallback)
+        self.assertEqual(claude_rate.input, Decimal("3"))
+        window = Window.for_year(2026)
+        stamp = datetime(2026, 12, 5, 15).timestamp()
+        ag = SourceData("antigravity", [Prompt("ag-1", stamp, "", 5)], [
+            Turn("ag-1", stamp, stamp + 30, "", "completed"),
+        ], [Usage(stamp, "gemini-4-neon-high", 1_000_000, 1_000_000, 0, 500_000)])
+        merged = merge([ag], window)
+        self.assertEqual(merged.cost["estimate_usd"], 10.65)
+        self.assertEqual(merged.cost["fallback_records"], 0)
+        html = build_html(merged, "Test")
+        self.assertIn("Antigravity", html)
+        self.assertIn("Gemini 4 Neon High", html)
+
 
 class SignalTests(unittest.TestCase):
     def test_excludes_code_paths_links_traces_and_paste(self):

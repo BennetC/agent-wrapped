@@ -90,7 +90,14 @@ def day(value):
 
 
 def platform_title(metrics: Metrics):
-    return " & ".join(PLATFORMS[key] for key in metrics.platforms) or "Agent Wrapped"
+    names = [PLATFORMS[key] for key in metrics.platforms]
+    if not names:
+        return "Agent Wrapped"
+    if len(names) == 1:
+        return names[0]
+    if len(names) == 2:
+        return f"{names[0]} & {names[1]}"
+    return ", ".join(names[:-1]) + f" & {names[-1]}"
 
 
 def agent_noun(metrics: Metrics):
@@ -98,6 +105,8 @@ def agent_noun(metrics: Metrics):
         return "Codex"
     if list(metrics.platforms) == ["claude"]:
         return "Claude"
+    if list(metrics.platforms) == ["antigravity"]:
+        return "Antigravity"
     return "the agent"
 
 
@@ -113,8 +122,13 @@ def date_range(metrics):
 def model_label(name):
     if name == "unknown":
         return "Unknown model"
-    name = name.replace("gpt-", "GPT-", 1).replace("claude-", "Claude ", 1).replace("codex-", "Codex ", 1)
-    for word in ("codex", "sol", "terra", "luna", "astra", "opus", "sonnet", "haiku", "fable", "mythos"):
+    if name.startswith("gemini-"):
+        name = name.replace("-tiered-", "-")
+    name = (name.replace("gpt-", "GPT-", 1).replace("claude-", "Claude ", 1)
+            .replace("codex-", "Codex ", 1).replace("gemini-", "Gemini ", 1))
+    for word in ("codex", "sol", "terra", "luna", "astra", "opus", "sonnet", "haiku",
+                 "fable", "mythos", "pro", "flash", "lite", "neon", "hydrogen", "carbon", "argon",
+                 "high", "medium", "low", "xhigh", "minimal", "thinking"):
         name = name.replace("-" + word, " " + word.title()).replace(" " + word, " " + word.title())
     return name
 
@@ -754,7 +768,7 @@ def render_methods(m, anonymize):
       morning is 05:00–11:59 and afternoon is 12:00–17:59. Night includes 18:00–04:59.</p>
       <ul>{stats}{coverage}</ul>
       {lead}
-      <p>Elapsed time uses logged start and end times and merges overlapping intervals across both tools.
+      <p>Elapsed time uses logged start and end times and merges overlapping intervals across sources.
       Peak concurrency counts simultaneously active sessions, merging overlapping turns in the same session first.
       Chat and subagent counts include sessions created or active during the edition.
       {m.time["timed_turns"]:,} timed turns include {m.time["estimated_turns"]:,} Claude turns estimated
@@ -762,7 +776,8 @@ def render_methods(m, anonymize):
       timestamp. Project time groups Desktop projects, git repos, worktrees, and parent lineage, merging overlaps.
       The longest chat ranks chats with prompts by elapsed time, then prompt count.</p>
       <p>{token_note} Codex observed usage uses per-response records or increases in cumulative rollout counters.
-      Claude usage groups repeated entries by response ID. Output already includes reasoning where logged.
+      Claude usage groups repeated entries by response ID. Antigravity usage comes from completed planner responses.
+      Output already includes reasoning where logged.
       Total-only tokens add to volume without a cost estimate ({m.tokens["unclassified"]:,} tokens).
       Tool counts include recorded attempts. Language counts use recognized extensions on file-edit calls,
       with successful results where the format supplies them.</p>
@@ -771,8 +786,8 @@ def render_methods(m, anonymize):
       Estimates use standard short-context rates and default write duration where logs omit it.
       Subscription billing, premium tiers, and separate tool fees are outside the estimate.</p>
       <p>{m.cost["fallback_records"]:,} usage records used fallback reference rates
-      ({escape(money(m.cost["fallback_usd"]))}). Unrecognized or pre-price models use GPT‑5.2-class rates for Codex
-      and Claude Sonnet 4.6-class rates for Claude Code.</p>
+      ({escape(money(m.cost["fallback_usd"]))}). Fallbacks use GPT‑5.2, Claude Sonnet 4.6, or Gemini 4 Neon
+      reference rates for the corresponding model provider.</p>
       <p>Text heuristics strip pasted code, URLs, paths, stack traces and lines over 200 characters.
       Retry bursts are consecutive prompts of at most 18 words in the same chat at most 90 seconds apart.
       Prompting age and personality are editorial scores based on length, review words, follow-ups and workflow signals.</p>
